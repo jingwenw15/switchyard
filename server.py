@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Serve the personal session desk exclusively on IPv4 loopback."""
+import argparse
+import json
+import os
+import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from library import Invalid, Library, ROOT
+
+ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+          "/desk.js": ("desk.js", "text/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml")}
+LIMIT = 10 * 1024 * 1024
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass  # Session identifiers, paths, and titles stay out of access logs.
+
+    def reply(self, status, body, content_type="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=True).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
+                         "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def allowed(self, api=False, write=False):
+        port = self.server.server_port
+        host = self.headers.get("Host", "")
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        if api and self.headers.get("X-Switchyard") != "desk":
+            return False
+        return not write or self.headers.get("Origin") == "http://" + host
+
+    def do_GET(self):
+        if not self.allowed(api=self.path.startswith("/api/")):
+            return self.reply(403, {"error": "Local desk requests only."})
+        if self.path == "/api/desk":
+            return self.dispatch(lambda: self.server.library.snapshot())
+        if self.path in ASSETS:
+            filename, mime = ASSETS[self.path]
+            return self.reply(200, (ROOT / "ui" / filename).read_bytes(), mime)
+        self.reply(404, {"error": "Page not found."})
+
+    def do_POST(self):
+        if not self.allowed(api=True, write=True):
+            return self.reply(403, {"error": "Local desk requests only."})
+        if self.headers.get_content_type() != "application/json":
+            return self.reply(415, {"error": "Send JSON."})
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+            if not 0 < length <= LIMIT:
+                return self.reply(413, {"error": "Choose a session list smaller than 10 MB."})
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise Invalid("Expected a JSON object.")
+        except (ValueError, UnicodeError, RecursionError):
+            return self.reply(400, {"error": "Invalid JSON object."})
+        lib = self.server.library
+        actions = {
+            "/api/source": lambda: lib.connect(data.get("path")),
+            "/api/link": lambda: lib.link(data.get("url"), data.get("title")),
+            "/api/import": lambda: {"count": lib.import_rows(data.get("sessions"))},
+            "/api/card": lambda: lib.save_card(data.get("id"), data.get("changes")),
+            "/api/collection": lambda: {"id": lib.save_collection(data)},
+            "/api/command": lambda: {"command": lib.resume(data.get("id"))},
+            "/api/terminal": lambda: {"command": lib.resume(data.get("id"), launch=True)},
+        }
+        if self.path not in actions:
+            return self.reply(404, {"error": "Unknown action."})
+        self.dispatch(actions[self.path])
+
+    def dispatch(self, action):
+        try:
+            self.reply(200, action() or {"ok": True})
+        except Invalid as exc:
+            self.reply(400, {"error": str(exc)})
+        except (OSError, sqlite3.Error):
+            self.reply(503, {"error": "Local storage is unavailable. Check file permissions and try again."})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=4317)
+    parser.add_argument("--db", help="Default OpenCode SQLite database path")
+    parser.add_argument("--cli", help="Path to the OpenCode executable for local resume")
+    parser.add_argument("--state-dir", type=Path, default=ROOT / ".switchyard")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        library = Library(args.state_dir, args.db, args.cli)
+        with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+            server.library = library
+            print(f"Switchyard is ready at http://127.0.0.1:{server.server_port}", flush=True)
+            server.serve_forever()
+    except (Invalid, OSError) as exc:
+        parser.exit(1, f"Switchyard: {exc}\n")
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

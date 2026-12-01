@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Sessions · Switchyard</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/desk.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <span class="brand"><img src="/mark.svg" width="27" height="27" alt="">Switchyard</span>
+      <span class="local"><i></i>Local only</span>
+    </div>
+  </header>
+  <main class="frame" id="main" tabindex="-1">
+    <div class="heading">
+      <h1 id="title">Sessions</h1>
+      <button type="button" class="primary" id="add">+ Add sessions</button>
+      <button type="button" class="secondary" id="leave" hidden>Exit example</button>
+    </div>
+    <p role="alert" id="problem" hidden></p>
+    <div class="toolbar" id="toolbar" hidden>
+      <label class="search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg><input type="search" id="search" aria-label="Find sessions" placeholder="Find a session…"></label>
+      <select id="filter" aria-label="Filter sessions"></select>
+    </div>
+    <section aria-label="Session list" id="results" aria-busy="true"></section>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+  <div role="status" aria-live="polite" id="notice"></div>
+</body>
+</html>
