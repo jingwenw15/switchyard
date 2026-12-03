@@ -11,6 +11,7 @@ let example = false;
 let filter = "all";
 let requestVersion = 0;
 let webTab, toastTimer, opener;
+let waiting = new Set(), liveStatus = "", checkingRequests = false;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -74,6 +75,21 @@ async function reload() {
 }
 
 function updated(s) { return s.lastActivity || s.updated || 0; }
+function needsReply(s) { return example ? Boolean(s.needsReply) : waiting.has(s.id); }
+
+async function refreshRequests() {
+  if (checkingRequests || !canRefresh()) return;
+  checkingRequests = true;
+  let result;
+  try { result = await api("attention"); }
+  catch { result = { pending: [], status: "unavailable" }; }
+  finally { checkingRequests = false; }
+  if (!canRefresh()) return;
+  const next = new Set(result.pending);
+  const changed = liveStatus !== result.status || next.size !== waiting.size || [...next].some(id => !waiting.has(id));
+  waiting = next; liveStatus = result.status;
+  if (changed && $("results").getAttribute("aria-busy") === "false") render();
+}
 
 function relativeTime(ms) {
   const minutes = Math.max(0, Math.floor((Date.now() - ms) / 60000));
@@ -107,6 +123,11 @@ function render() {
   const archived = desk.sessions.filter(s => s.stage === "archive").length;
   $("title").textContent = example ? "Example sessions" : "Sessions";
   $("leave").hidden = !example;
+  $("desk-footer").hidden = example;
+  const status = $("live-status");
+  status.textContent = ({connected: "Live requests connected", offline: "Live requests offline",
+    unavailable: "Some live requests could not be checked"})[liveStatus] || "";
+  status.title = "Switchyard checks your local OpenCode service for pending approvals and questions.";
   $("add").hidden = example;
   $("toolbar").hidden = !desk.sessions.length;
   $("filter").replaceChildren(option("all", "All categories"), option("unfiled", "Uncategorized"),
@@ -119,9 +140,11 @@ function render() {
     if ((filter === "archive") !== (s.stage === "archive")) return false;
     if (filter === "unfiled" && s.collection) return false;
     if (!["all", "archive", "unfiled"].includes(filter) && s.collection !== filter) return false;
-    return [s.title, s.note, s.directory, s.agent, s.id, categoryOf(s)?.name, activityLabels[s.activity]]
+    return [s.title, s.note, s.directory, s.agent, s.id, categoryOf(s)?.name,
+      needsReply(s) ? "Needs reply" : activityLabels[s.activity]]
       .some(value => value?.toLocaleLowerCase().includes(query));
-  }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || updated(b) - updated(a) || a.title.localeCompare(b.title));
+  }).sort((a, b) => Number(needsReply(b)) - Number(needsReply(a)) || Number(b.pinned) - Number(a.pinned)
+    || updated(b) - updated(a) || a.title.localeCompare(b.title));
   if (visible.length) {
     const list = el("ul", "sessions");
     visible.forEach(s => list.append(sessionRow(s)));
@@ -169,7 +192,8 @@ function sessionRow(s) {
     } else info.append(el("p", "note", s.note));
   }
   const meta = el("div", "meta");
-  if (activityLabels[s.activity]) meta.append(el("span", "activity " + s.activity, activityLabels[s.activity]));
+  if (needsReply(s)) meta.append(el("span", "activity waiting", "Needs reply"));
+  else if (activityLabels[s.activity]) meta.append(el("span", "activity " + s.activity, activityLabels[s.activity]));
   if (s.directory) {
     const path = el("span", "", s.directory.split(/[/\\]/).filter(Boolean).pop() || s.directory);
     path.title = s.directory; meta.append(path);
@@ -379,6 +403,40 @@ function addSessions(method = "link") {
   }
 }
 
+function transferNotes() {
+  const body = openDialog("Transfer notes");
+  body.append(el("p", "hint", "Move notes and categories between laptops in a private, unencrypted JSON file. They attach to matching session IDs, even if you add the sessions later."));
+  const form = el("form"), file = el("input"), replace = el("input");
+  const download = button("Export notes and categories", "secondary", async () => {
+    download.disabled = true; exportError.hidden = true;
+    try {
+      const backup = await api("notes");
+      const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
+      if (blob.size > 64 * 1024 * 1024) throw Error("This transfer exceeds the 64 MB file limit.");
+      const url = URL.createObjectURL(blob), link = el("a");
+      link.href = url; link.download = "switchyard-notes.json";
+      body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { exportError.textContent = err.message; exportError.hidden = false; }
+    finally { download.disabled = false; }
+  });
+  const exportError = el("p", "error"); exportError.setAttribute("role", "alert"); exportError.hidden = true;
+  file.type = "file"; file.accept = ".json,application/json"; file.required = true;
+  replace.type = "checkbox";
+  const label = el("label", "transfer-check");
+  label.append(replace, document.createTextNode("Use incoming notes and categories when both laptops have a value"));
+  form.append(field("Import a notes file", file), label);
+  body.append(download, exportError, form);
+  finishForm(form, "Import notes", async () => {
+    const f = file.files[0];
+    if (!f || f.size > 64 * 1024 * 1024) throw Error("Choose a Switchyard notes file under 64 MB.");
+    let backup;
+    try { backup = JSON.parse(await f.text()); } catch { throw Error("This file is not valid JSON."); }
+    const result = await api(replace.checked ? "notes/replace" : "notes/merge", backup);
+    await reload(); notice("Processed annotations for " + result.sessions + " session" + (result.sessions === 1 ? "" : "s"));
+  });
+}
+
 function startExample() {
   example = true; ++requestVersion; resetFilters();
   desk = {
@@ -390,7 +448,7 @@ function startExample() {
       {id: "ses_example2", title: "Compare offline storage options", directory: "/example/field-notes", collection: "research",
         activity: "succeeded", agent: "plan", note: "SQLite handles the expected volume. Next step is to test on mobile.", updated: Date.now() - 3600000},
       {id: "ses_example3", title: "Review the settings screen", directory: "/example/lantern", collection: null,
-        note: "", updated: Date.now() - 7200000}
+        needsReply: true, note: "Waiting for a choice between two layouts.", updated: Date.now() - 7200000}
     ]
   };
   render();
@@ -401,6 +459,7 @@ $("leave").onclick = async () => {
   catch (err) { problem(err.message); }
 };
 $("add").onclick = () => addSessions();
+$("transfer").onclick = transferNotes;
 $("search").oninput = render;
 $("filter").onchange = () => { filter = $("filter").value; render(); };
 dialog.addEventListener("close", () => {
@@ -425,11 +484,14 @@ document.addEventListener("keydown", event => {
   }
 });
 
-function autoRefresh() {
-  if (example || dialog.open || document.hidden || document.querySelector("#results details[open]")) return;
-  if (window.CSS?.supports("selector(select:open)") && document.querySelector("select:open")) return;
-  reload().catch(err => problem(err.message));
+function canRefresh() {
+  return !example && !dialog.open && !document.hidden && !document.querySelector("#results details[open]") &&
+    !(window.CSS?.supports("selector(select:open)") && document.querySelector("select:open"));
 }
+function autoRefresh() { if (canRefresh()) reload().catch(err => problem(err.message)); }
 setInterval(autoRefresh, 30000);
+setInterval(refreshRequests, 5000);
 document.addEventListener("visibilitychange", autoRefresh);
+document.addEventListener("visibilitychange", refreshRequests);
 reload().catch(err => { problem(err.message); $("results").setAttribute("aria-busy", "false"); });
+refreshRequests();

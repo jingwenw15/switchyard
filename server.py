@@ -7,11 +7,14 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from attention import Attention
 from library import Invalid, Library, ROOT
+from transfer import export_notes, import_notes
 
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/desk.js": ("desk.js", "text/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml")}
 LIMIT = 10 * 1024 * 1024
+NOTES_LIMIT = 64 * 1024 * 1024
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -51,6 +54,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "Local desk requests only."})
         if self.path == "/api/desk":
             return self.dispatch(lambda: self.server.library.snapshot())
+        if self.path == "/api/attention":
+            return self.dispatch(self.server.attention.snapshot)
+        if self.path == "/api/notes":
+            return self.dispatch(lambda: export_notes(self.server.library))
         if self.path in ASSETS:
             filename, mime = ASSETS[self.path]
             return self.reply(200, (ROOT / "ui" / filename).read_bytes(), mime)
@@ -63,8 +70,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(415, {"error": "Send JSON."})
         try:
             length = int(self.headers.get("Content-Length", "-1"))
-            if not 0 < length <= LIMIT:
-                return self.reply(413, {"error": "Choose a session list smaller than 10 MB."})
+            limit = NOTES_LIMIT if self.path in ("/api/notes/merge", "/api/notes/replace") else LIMIT
+            if not 0 < length <= limit:
+                return self.reply(413, {"error": f"Choose a file smaller than {limit // (1024 * 1024)} MB."})
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise Invalid("Expected a JSON object.")
@@ -72,6 +80,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "Invalid JSON object."})
         lib = self.server.library
         actions = {
+            "/api/notes/merge": lambda: import_notes(lib, data),
+            "/api/notes/replace": lambda: import_notes(lib, data, replace=True),
             "/api/source": lambda: lib.connect(data.get("path")),
             "/api/link": lambda: lib.link(data.get("url"), data.get("title")),
             "/api/import": lambda: {"count": lib.import_rows(data.get("sessions"))},
@@ -89,6 +99,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, action() or {"ok": True})
         except Invalid as exc:
             self.reply(400, {"error": str(exc)})
+        except UnicodeError:
+            self.reply(400, {"error": "The file contains invalid Unicode text."})
         except (OSError, sqlite3.Error):
             self.reply(503, {"error": "Local storage is unavailable. Check file permissions and try again."})
 
@@ -98,13 +110,16 @@ def main():
     parser.add_argument("--port", type=int, default=4317)
     parser.add_argument("--db", help="Default OpenCode SQLite database path")
     parser.add_argument("--cli", help="Path to the OpenCode executable for local resume")
+    parser.add_argument("--opencode-url", help="Loopback OpenCode server for pending questions and approvals")
     parser.add_argument("--state-dir", type=Path, default=ROOT / ".switchyard")
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        attention = Attention(args.opencode_url)
         library = Library(args.state_dir, args.db, args.cli)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
             server.library = library
+            server.attention = attention
             print(f"Switchyard is ready at http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
     except (Invalid, OSError) as exc:

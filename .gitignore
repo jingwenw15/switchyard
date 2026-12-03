@@ -4,6 +4,7 @@
 *.db
 *.db-*
 sessions.json
+switchyard-notes*.json
 .env
 .env.*
 __pycache__/

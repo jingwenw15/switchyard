@@ -53,6 +53,10 @@ h2.session-name { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 
 .meta > * { max-width: 100%; }
 .meta > * + *::before { content: "·"; color: #8c978d; margin-inline: 7px; }
 .activity { display: inline-flex; align-items: center; gap: 6px; }
+.activity.waiting { color: #835319; font-weight: 650; }
+.activity.waiting::before { background: #bc812c; }
+#desk-footer { display: flex; align-items: baseline; justify-content: space-between; gap: 15px; margin-top: 16px; color: var(--muted); font-size: 12px; }
+.transfer-check { display: flex; gap: 6px; align-items: baseline; font-size: 13px; line-height: 1.5; }
 .activity::before { background: #97a09a; }.activity.running::before { background: #52814e; }.activity.failed::before { background: #b16751; }
 .controls { gap: 8px; }
 .category { position: relative; display: flex; align-items: center; border-radius: 99px; background: var(--tint,#ecefe8); color: var(--tone,#546050); max-width: 160px; }
