@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from attention import Attention
+from harnesses import default_roots
 from library import Invalid, Library, ROOT
 from transfer import export_notes, import_notes
 
@@ -116,7 +117,7 @@ def main():
     os.umask(0o077)
     try:
         attention = Attention(args.opencode_url)
-        library = Library(args.state_dir, args.db, args.cli)
+        library = Library(args.state_dir, args.db, args.cli, harness_roots=default_roots())
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
             server.library = library
             server.attention = attention

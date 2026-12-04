@@ -1,4 +1,4 @@
-"""OpenCode metadata reader and Switchyard's private organizer database."""
+"""Local harness metadata reader and Switchyard's private organizer database."""
 import os
 import re
 import shlex
@@ -12,10 +12,12 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from harnesses import HOME_VARS, LABELS, OPEN_ID, READERS, UUID, owner
+
 ROOT = Path(__file__).resolve().parent
 STAGES = ("inbox", "working", "parked", "archive")
 COLORS = ("teal", "blue", "amber", "berry", "violet", "moss")
-SESSION_ID = re.compile(r"ses_[A-Za-z0-9_-]{1,160}\Z")
+SESSION_ID = OPEN_ID
 
 
 class Invalid(ValueError):
@@ -54,10 +56,11 @@ def timestamp(value):
     return 0
 
 
-def session_record(row):
+def session_record(row, *, opencode_only=False):
     sid = row.get("id")
-    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
-        raise Invalid("Every row needs an OpenCode session ID beginning with ses_.")
+    harness = owner(sid)
+    if not harness or (opencode_only and harness != "opencode"):
+        raise Invalid("Invalid session ID for this harness.")
     directory = string(row.get("directory") or "", 4096, "directory", empty=True)
     if any(ord(char) < 32 for char in directory):
         raise Invalid("A project directory contains a control character.")
@@ -69,7 +72,7 @@ def session_record(row):
         activity = row.get("outcome") if row.get("outcome") in ("succeeded", "failed", "interrupted") else "idle"
     files = row.get("files")
     return {
-        "id": sid, "title": string(row.get("title") or "Untitled session", 4096, "title"),
+        "id": sid, "harness": harness, "title": string(row.get("title") or "Untitled session", 4096, "title"),
         "directory": directory, "updated": timestamp(row.get("updated")),
         "agent": string(row.get("agent") or "", 256, "agent", empty=True),
         "parent": row.get("parent") if isinstance(row.get("parent"), str) else "",
@@ -101,7 +104,7 @@ def read_source(path):
             projection = ", ".join(f'{column if column in columns else "NULL"} AS "{key}"'
                                    for key, column in fields.items())
             db.row_factory = sqlite3.Row
-            return [session_record(dict(row)) for row in db.execute(f"SELECT {projection} FROM {table}")]
+            return [session_record(dict(row), opencode_only=True) for row in db.execute(f"SELECT {projection} FROM {table}")]
     except sqlite3.Error as exc:
         raise Invalid("Could not read the OpenCode database. Check its path and permissions, then refresh.") from exc
 
@@ -122,11 +125,13 @@ def find_cli(configured):
 
 
 class Library:
-    def __init__(self, state, source=None, cli=None):
+    def __init__(self, state, source=None, cli=None, *, harness_roots=None):
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.file = state / "desk.sqlite"
         self.default = Path(source).expanduser().absolute() if source else default_source()
         self.cli = find_cli(cli)
+        self.roots = dict(harness_roots or {})
+        self.executables = {name: shutil.which(name) for name in self.roots}
         with self.connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -170,11 +175,26 @@ class Library:
         except (OSError, Invalid) as exc:
             status = "missing" if not path.exists() else "error"
             problem = str(exc)
+        source_issues = []
+        for harness, root in self.roots.items():
+            try:
+                for native in READERS[harness](root):
+                    row = session_record(native)
+                    previous = sessions.get(row["id"], {})
+                    row["directory"] = row["directory"] or previous.get("directory", "")
+                    sessions[row["id"]] = {**row, "live": True}
+            except (OSError, sqlite3.Error, Invalid):
+                source_issues.append(f"Could not read the local {LABELS[harness]} session store.")
         for s in sessions.values():
+            harness = s["harness"]
+            executable = self.cli if harness == "opencode" else self.executables.get(harness)
+            has_project = bool(s["directory"]) or harness in ("opencode", "codex")
+            s["canLaunch"] = bool(sys.platform == "darwin" and s["live"] and executable and has_project)
             card = metadata.get(s["id"], {})
             s.update(url=links.get(s["id"], {}).get("url"), stage=card.get("stage") or ("archive" if s["archived"] else "inbox"),
                      collection=card.get("collection"), pinned=bool(card.get("pinned")), note=card.get("note", ""))
         return {"sessions": list(sessions.values()), "collections": collections,
+                "sourceIssues": source_issues,
                 "source": {"path": str(path), "status": status, "problem": problem},
                 "terminal": sys.platform == "darwin" and bool(self.cli)}
 
@@ -204,6 +224,14 @@ class Library:
         for row in rows:
             if not isinstance(row, dict):
                 raise Invalid("The file must contain a list of session records.")
+            harness, raw_id = row.get("harness"), row.get("id")
+            if harness is not None:
+                if not isinstance(harness, str) or harness not in LABELS or not isinstance(raw_id, str):
+                    raise Invalid("Choose a supported harness and enter its session ID.")
+                if harness != "opencode" and UUID.fullmatch(raw_id):
+                    row = {**row, "id": harness + ":" + raw_id.lower()}
+                if owner(row["id"]) != harness:
+                    raise Invalid("The session ID does not match the selected harness.")
             s = session_record(row)
             records.append((s["id"], s["title"], s["directory"], s["updated"]))
         with self.connection() as db:
@@ -213,7 +241,7 @@ class Library:
         return len({r[0] for r in records})
 
     def save_card(self, sid, changes):
-        if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        if not owner(sid):
             raise Invalid("Invalid session ID.")
         if not isinstance(changes, dict) or not changes or changes.keys() - {"stage", "collection", "pinned", "note"}:
             raise Invalid("Unknown card field.")
@@ -240,7 +268,7 @@ class Library:
             raise Invalid("Choose a collection color.")
         cid = data.get("id")
         sid = data.get("session")
-        if sid is not None and (not isinstance(sid, str) or not SESSION_ID.fullmatch(sid)):
+        if sid is not None and not owner(sid):
             raise Invalid("Invalid session ID.")
         with self.connection() as db:
             try:
@@ -263,24 +291,47 @@ class Library:
         s = next((s for s in data["sessions"] if s["id"] == sid), None)
         if not s:
             raise Invalid("This session is no longer listed. Refresh the desk.")
-        args = [self.cli or "opencode"] if s["live"] else ["opencode"]
-        if s["directory"]:
-            if not os.path.isabs(s["directory"]):
-                raise Invalid("Resuming here requires an absolute local project directory.")
-            args.append(s["directory"])
-        args += ["--session", s["id"]]
-        # Explicitly target the database that supplied this live session.
-        if s["live"]:
-            args = ["/usr/bin/env", "OPENCODE_DB=" + data["source"]["path"], *args]
-        command = shlex.join(args)
+        cwd = s["directory"]
+        if cwd and not os.path.isabs(cwd):
+            raise Invalid("Resuming here requires an absolute project directory.")
+        harness = s["harness"]
+        change_dir = ""
+        if harness == "opencode":
+            args = [self.cli or "opencode"] if s["live"] else ["opencode"]
+            if cwd:
+                args.append(cwd)
+            args += ["--session", sid]
+            if s["live"]:
+                args = ["/usr/bin/env", "OPENCODE_DB=" + data["source"]["path"], *args]
+        else:
+            executable = (self.executables.get(harness) if s["live"] else None) or harness
+            raw_id = sid.split(":", 1)[1]
+            if harness == "codex":
+                args = [executable, "resume", *(["--cd", cwd] if cwd else []), raw_id]
+            else:
+                args = [executable, "--resume", raw_id]
+                change_dir = cwd
+            if s["live"]:
+                # macOS Terminal starts a separate shell. Carry store overrides across.
+                keys = [HOME_VARS[harness]]
+                if harness == "codex":
+                    keys.append("CODEX_SQLITE_HOME")
+                env = [key + "=" + os.environ[key] for key in keys if os.environ.get(key)]
+                if env:
+                    args = ["/usr/bin/env", *env, *args]
+        invocation = shlex.join(args)
+        command = ("cd " + shlex.quote(change_dir) + " && " if change_dir else "") + invocation
         if launch:
-            if not s["live"] or not data["terminal"]:
+            if not s["canLaunch"]:
                 raise Invalid("Copy the command and run it in the terminal that owns this session.")
             if s["directory"] and not Path(s["directory"]).is_dir():
                 raise Invalid("The original project directory is unavailable on this machine.")
             # Launch a private file as an argument. Never type session data into an interactive terminal.
             with tempfile.NamedTemporaryFile(mode="w", prefix="switchyard-", suffix=".command", delete=False) as f:
-                f.write('#!/bin/sh\n/bin/rm -f "$0"\nexec ' + command + '\n')
+                f.write('#!/bin/sh\n/bin/rm -f "$0"\n')
+                if change_dir:
+                    f.write("cd " + shlex.quote(change_dir) + " || exit 1\n")
+                f.write("exec " + invocation + "\n")
             script = Path(f.name)
             try:
                 script.chmod(0o700)

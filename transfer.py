@@ -1,7 +1,8 @@
 """Portable, versioned notes and categories. All changes in an import share one transaction."""
 import uuid
 
-from library import COLORS, SESSION_ID, Invalid, string
+from harnesses import owner
+from library import COLORS, Invalid, string
 
 FORMAT = "switchyard-notes"
 
@@ -43,7 +44,7 @@ def import_notes(library, backup, replace=False):
             if not isinstance(item, dict):
                 raise Invalid("Invalid session in notes file.")
             sid = item.get("id")
-            if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid) or sid in seen:
+            if not owner(sid) or sid in seen:
                 raise Invalid("Invalid or duplicate session ID in notes file.")
             seen.add(sid)
             note = string(item.get("note"), 4000, "note", empty=True)

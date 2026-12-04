@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const dialog = $("dialog");
+const harnessNames = { opencode: "OpenCode", claude: "Claude Code", codex: "Codex CLI", gemini: "Gemini CLI" };
 const activityLabels = {
   running: "Running", succeeded: "Last run finished", failed: "Last run failed",
   interrupted: "Last run interrupted", idle: "Idle",
@@ -125,13 +126,20 @@ function render() {
   $("leave").hidden = !example;
   $("desk-footer").hidden = example;
   const status = $("live-status");
-  status.textContent = ({connected: "Live requests connected", offline: "Live requests offline",
-    unavailable: "Some live requests could not be checked"})[liveStatus] || "";
+  status.textContent = ({connected: "OpenCode live requests connected", offline: "OpenCode live requests offline",
+    unavailable: "Some OpenCode requests could not be checked"})[liveStatus] || "";
+  status.hidden = !desk.sessions.some(s => s.harness === "opencode") && liveStatus === "offline";
   status.title = "Switchyard checks your local OpenCode service for pending approvals and questions.";
   $("add").hidden = example;
   $("toolbar").hidden = !desk.sessions.length;
-  $("filter").replaceChildren(option("all", "All categories"), option("unfiled", "Uncategorized"),
+  $("filter").replaceChildren(option("all", "All sessions"), option("unfiled", "Uncategorized"),
     ...desk.collections.map(c => option(c.id, c.name)));
+  const harnesses = el("optgroup");
+  harnesses.label = "Harness";
+  for (const [key, label] of Object.entries(harnessNames)) {
+    if (desk.sessions.some(s => s.harness === key && s.stage !== "archive")) harnesses.append(option("harness:" + key, label));
+  }
+  if (harnesses.childElementCount) $("filter").append(harnesses);
   if (archived || filter === "archive") $("filter").append(option("archive", "Archived (" + archived + ")"));
   if (![...$("filter").options].some(o => o.value === filter)) filter = "all";
   $("filter").value = filter;
@@ -139,8 +147,10 @@ function render() {
   const visible = desk.sessions.filter(s => {
     if ((filter === "archive") !== (s.stage === "archive")) return false;
     if (filter === "unfiled" && s.collection) return false;
-    if (!["all", "archive", "unfiled"].includes(filter) && s.collection !== filter) return false;
-    return [s.title, s.note, s.directory, s.agent, s.id, categoryOf(s)?.name,
+    if (filter.startsWith("harness:")) {
+      if (s.harness !== filter.slice(8)) return false;
+    } else if (!["all", "archive", "unfiled"].includes(filter) && s.collection !== filter) return false;
+    return [s.title, s.note, s.directory, s.agent, s.id, harnessNames[s.harness], categoryOf(s)?.name,
       needsReply(s) ? "Needs reply" : activityLabels[s.activity]]
       .some(value => value?.toLocaleLowerCase().includes(query));
   }).sort((a, b) => Number(needsReply(b)) - Number(needsReply(a)) || Number(b.pinned) - Number(a.pinned)
@@ -153,7 +163,7 @@ function render() {
     const empty = el("div", "empty");
     if (!desk.sessions.length) {
       empty.append(el("h2", "", "No sessions yet"),
-        el("p", "", "Add a session link or connect your OpenCode database."),
+        el("p", "", "Start a session in OpenCode, Claude Code, Codex CLI, or Gemini CLI, or add one by ID."),
         button("Try example sessions", "link", startExample));
     } else {
       const allArchived = !query && filter === "all" && archived === desk.sessions.length;
@@ -167,7 +177,7 @@ function render() {
     $("results").replaceChildren(empty);
   }
   $("results").setAttribute("aria-busy", "false");
-  problem(desk.source.status === "error" ? desk.source.problem : "");
+  problem([desk.source.status === "error" && desk.source.problem, ...(desk.sourceIssues || [])].filter(Boolean).join(" "));
   if (!dialog.open) restore(focused);
 }
 
@@ -194,6 +204,7 @@ function sessionRow(s) {
   const meta = el("div", "meta");
   if (needsReply(s)) meta.append(el("span", "activity waiting", "Needs reply"));
   else if (activityLabels[s.activity]) meta.append(el("span", "activity " + s.activity, activityLabels[s.activity]));
+  meta.append(el("span", "", harnessNames[s.harness] || "OpenCode"));
   if (s.directory) {
     const path = el("span", "", s.directory.split(/[/\\]/).filter(Boolean).pop() || s.directory);
     path.title = s.directory; meta.append(path);
@@ -205,17 +216,16 @@ function sessionRow(s) {
     const time = el("time", "", relativeTime(updated(s)));
     time.dateTime = date.toISOString(); time.title = date.toLocaleString(); meta.append(time);
   }
-  if (!meta.childElementCount) meta.append(el("span", "", s.url ? "Linked OpenCode session" : "OpenCode session"));
   info.append(meta);
   const controls = el("div", "controls");
   controls.append(categoryPicker(s));
   if (!example) {
-    const label = s.url ? "Open ↗" : s.live && desk.terminal ? "Resume" : "Copy command";
+    const label = s.url ? "Open ↗" : s.canLaunch ? "Resume" : "Copy command";
     const open = button(label, "open", async () => {
       open.disabled = true;
       try {
         if (s.url) openWeb(s.url);
-        else if (s.live && desk.terminal) { await api("terminal", { id: s.id }); notice("Sent to Terminal"); }
+        else if (s.canLaunch) { await api("terminal", { id: s.id }); notice("Sent to Terminal"); }
         else await copyCommand(s);
       } catch (err) { problem(err.message); }
       finally { open.disabled = false; }
@@ -264,7 +274,7 @@ function rowMenu(s) {
   add(s.note ? "Edit note" : "Add note", () => editNote(s));
   add(s.pinned ? "Unpin" : "Pin to top", () => updateSession(s, { pinned: !s.pinned }));
   if (categoryOf(s)) add("Rename category", () => editCategory(categoryOf(s)));
-  if (!example && (s.url || (s.live && desk.terminal))) add("Copy resume command", () => copyCommand(s));
+  if (!example && (s.url || (s.canLaunch))) add("Copy resume command", () => copyCommand(s));
   const archived = s.stage === "archive";
   add(archived ? "Restore session" : "Archive session", async () => {
     await updateSession(s, { stage: archived ? "inbox" : "archive" });
@@ -295,7 +305,7 @@ async function copyCommand(s) {
   catch {
     const body = openDialog("Resume command");
     const text = el("textarea", "command"); text.readOnly = true; text.value = command;
-    body.append(field("Run in your OpenCode terminal", text));
+    body.append(field("Run in the original project terminal", text));
     text.focus(); text.select();
   }
 }
@@ -362,15 +372,31 @@ function editNote(s) {
   note.focus();
 }
 
-function addSessions(method = "link") {
+function addSessions(method = "id") {
   const body = openDialog("Add sessions");
   const source = el("select");
-  source.append(option("link", "Session link"), option("database", "OpenCode database"), option("import", "JSON session list"));
+  source.append(option("id", "Session ID"), option("link", "OpenCode session link"), option("database", "OpenCode database"), option("import", "JSON session list"));
   source.value = method;
   source.onchange = () => { addSessions(source.value); $("dialog-body").querySelector("select").focus(); };
   const form = el("form");
   body.append(field("Add from", source), form);
-  if (method === "link") {
+  if (method === "id") {
+    const harness = el("select"), id = el("input"), title = el("input"), folder = el("input");
+    for (const [key, label] of Object.entries(harnessNames)) harness.append(option(key, label));
+    id.required = true; id.spellcheck = false;
+    harness.onchange = () => { id.placeholder = harness.value === "opencode" ? "ses_…" : "Session UUID"; };
+    harness.onchange();
+    title.required = true; title.maxLength = 4096;
+    folder.placeholder = "/path/to/project"; folder.spellcheck = false;
+    form.append(el("p", "hint", "Sessions on this device appear automatically. You can also save a session by ID."),
+      field("Harness", harness), field("Session ID", id), field("Session title", title), field("Project directory (optional)", folder));
+    finishForm(form, "Add session", async () => {
+      const directory = folder.value.trim();
+      if (directory && !directory.startsWith("/")) throw Error("Enter an absolute project directory.");
+      await api("import", { sessions: [{ harness: harness.value, id: id.value.trim(), title: title.value, directory }] });
+      resetFilters(); await reload();
+    });
+  } else if (method === "link") {
     const url = el("input"); url.type = "url"; url.required = true; url.spellcheck = false; url.placeholder = "http://localhost:4096/…/session/ses_…";
     const title = el("input"); title.required = true; title.maxLength = 4096; title.placeholder = "What is this session about?";
     form.append(field("Local OpenCode session URL", url), field("Session title", title));
@@ -396,8 +422,8 @@ function addSessions(method = "link") {
       const raw = f ? await f.text() : paste.value;
       let rows;
       try { rows = JSON.parse(raw); } catch { throw Error("Choose a JSON file or paste a valid session list."); }
-      if (!Array.isArray(rows)) throw Error("Expected a list from opencode session list --format json.");
-      const sessions = rows.map(r => ({ id: r?.id, title: r?.title, directory: r?.directory, updated: r?.updated }));
+      if (!Array.isArray(rows)) throw Error("Expected a JSON array of session records.");
+      const sessions = rows.map(r => ({ id: r?.id, harness: r?.harness, title: r?.title, directory: r?.directory, updated: r?.updated }));
       await api("import", { sessions }); resetFilters(); await reload();
     });
   }
@@ -443,11 +469,11 @@ function startExample() {
     source: {}, terminal: false,
     collections: [{id: "dev", name: "Development", color: "teal"}, {id: "research", name: "Research", color: "violet"}],
     sessions: [
-      {id: "ses_example1", title: "Fix duplicate search results", directory: "/example/atlas", collection: "dev",
-        activity: "running", files: 2, agent: "build", note: "Checking the pagination fix against the saved query.", updated: Date.now() - 180000},
-      {id: "ses_example2", title: "Compare offline storage options", directory: "/example/field-notes", collection: "research",
-        activity: "succeeded", agent: "plan", note: "SQLite handles the expected volume. Next step is to test on mobile.", updated: Date.now() - 3600000},
-      {id: "ses_example3", title: "Review the settings screen", directory: "/example/lantern", collection: null,
+      {id: "example1", harness: "claude", title: "Fix duplicate search results", directory: "/example/atlas", collection: "dev",
+        note: "Checking the pagination fix against the saved query.", updated: Date.now() - 180000},
+      {id: "example2", harness: "codex", title: "Compare offline storage options", directory: "/example/field-notes", collection: "research",
+        note: "SQLite handles the expected volume. Next step is to test on mobile.", updated: Date.now() - 3600000},
+      {id: "ses_example3", harness: "opencode", title: "Review the settings screen", directory: "/example/lantern", collection: null,
         needsReply: true, note: "Waiting for a choice between two layouts.", updated: Date.now() - 7200000}
     ]
   };
