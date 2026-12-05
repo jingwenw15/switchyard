@@ -44,6 +44,12 @@ The **···** menu lets you edit the note shown on the row, pin the session, re
 
 **Open** reuses the browser tab for linked sessions. **Resume** opens a connected session in macOS Terminal when a local launcher is available. **Copy command** gives you the command for a session in another terminal. Run it on the machine that owns the session. For Claude Code and Gemini CLI, use the original project directory if its path was unavailable during discovery.
 
+## Reply in a session
+
+Click the title of a detected session to open its harness in an embedded terminal. Type, submit messages, and answer approval prompts the way you would in that CLI. Switchyard resumes the original session ID in its project, and the harness saves any new messages in its own session history. A saved OpenCode web link can open directly in the native web UI when the local terminal is unavailable.
+
+Closing the panel returns to the list and leaves the harness running. Click the same title to return to it. **End terminal** closes the Switchyard client and can interrupt its current work. An embedded terminal resumes the conversation in a new client. A terminal window opened elsewhere continues to have its own screen and input, so use one client at a time to send replies. With `--opencode-url`, Switchyard checks the selected OpenCode session on that server before attaching.
+
 ## Needs reply
 
 Live reply detection currently covers OpenCode. Claude Code, Codex CLI, and Gemini CLI sessions sort by pin and recency. Switchyard checks the running local OpenCode service every five seconds while the list is visible and you are between edits. A pending form or permission request raises its session to the top of the current view. Answer in OpenCode. The badge clears once that session has no outstanding requests. Ordinary assistant messages still sort by recent activity.
@@ -60,6 +66,8 @@ For a standalone server, start Switchyard with its actual address, for example `
 
 ## Privacy and configuration
 
-The app binds to IPv4 loopback, bundles its UI assets, and sends no analytics. It opens each harness’s local session store read-only. Some harnesses keep titles and project metadata in the same files as chat messages. The adapters extract session metadata and leave conversation bodies, tool output, and credentials out of the desk and its organizer database. A harness-generated title can contain text from a prompt. Switchyard also makes read-only loopback requests for outstanding OpenCode permissions and forms. Request text is discarded in memory. Switchyard keeps its organizer records in `.switchyard/desk.sqlite`, a plaintext SQLite file in a private directory for your OS user.
+The app binds to IPv4 loopback, bundles its UI assets, and sends no analytics. Session discovery opens each harness’s local store read-only. Some harnesses keep titles and project metadata in the same files as chat messages. The list reads session metadata. The interactive terminal only opens on demand, and its output stays in memory. Switchyard keeps transcripts and terminal input out of its organizer database. A harness-generated title can contain text from a prompt. Switchyard also makes read-only loopback requests for outstanding OpenCode permissions and forms. Request text is discarded in memory. Switchyard keeps its organizer records in `.switchyard/desk.sqlite`, a plaintext SQLite file in a private directory for your OS user.
 
 Options include `--port`, `--db` for the default database, `--state-dir` for a separate organizer, and `--cli` for your OpenCode launcher. An explicitly saved database path takes precedence over the startup default. Switchyard looks for `opencode` on PATH, then a sibling `../opencode/opencode-dev` launcher.
+
+The embedded terminal uses bundled [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 and its fit addon 0.10.0. Their licenses are included in `ui/vendor`.

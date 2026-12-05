@@ -189,7 +189,8 @@ class Library:
             harness = s["harness"]
             executable = self.cli if harness == "opencode" else self.executables.get(harness)
             has_project = bool(s["directory"]) or harness in ("opencode", "codex")
-            s["canLaunch"] = bool(sys.platform == "darwin" and s["live"] and executable and has_project)
+            s["canChat"] = bool(s["live"] and executable and has_project)
+            s["canLaunch"] = sys.platform == "darwin" and s["canChat"]
             card = metadata.get(s["id"], {})
             s.update(url=links.get(s["id"], {}).get("url"), stage=card.get("stage") or ("archive" if s["archived"] else "inbox"),
                      collection=card.get("collection"), pinned=bool(card.get("pinned")), note=card.get("note", ""))
@@ -286,7 +287,9 @@ class Library:
                     ON CONFLICT(id) DO UPDATE SET collection=excluded.collection""", (sid, cid))
         return cid
 
-    def resume(self, sid, launch=False):
+    def resume_target(self, sid):
+        if not owner(sid):
+            raise Invalid("Invalid session ID.")
         data = self.snapshot()
         s = next((s for s in data["sessions"] if s["id"] == sid), None)
         if not s:
@@ -319,6 +322,19 @@ class Library:
                 env = [key + "=" + os.environ[key] for key in keys if os.environ.get(key)]
                 if env:
                     args = ["/usr/bin/env", *env, *args]
+        return s, args, change_dir
+
+    def chat_target(self, sid):
+        session, args, _ = self.resume_target(sid)
+        if not session["canChat"]:
+            raise Invalid("This conversation needs its local harness and session files.")
+        cwd = session["directory"] or None
+        if cwd and not Path(cwd).is_dir():
+            raise Invalid("The original project directory is unavailable on this machine.")
+        return args, cwd
+
+    def resume(self, sid, launch=False):
+        s, args, change_dir = self.resume_target(sid)
         invocation = shlex.join(args)
         command = ("cd " + shlex.quote(change_dir) + " && " if change_dir else "") + invocation
         if launch:

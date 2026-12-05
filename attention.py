@@ -116,11 +116,31 @@ def list_requests(service):
 
 class Attention:
     def __init__(self, url=None):
-        self.service = Service(url, os.environ.get("OPENCODE_SERVER_PASSWORD"),
+        self.service = Service(url, os.environ.get("OPENCODE_PASSWORD") or os.environ.get("OPENCODE_SERVER_PASSWORD"),
                                os.environ.get("OPENCODE_SERVER_USERNAME") or "opencode") if url else None
         self.lock = threading.Lock()
         self.checked = float("-inf")
         self.result = {}
+
+    def terminal_args(self, cli, sid, cwd):
+        """Attach to the configured service if it owns the selected conversation."""
+        if not self.service:
+            return None
+        url = self.service.address.geturl()
+        directory = [("directory", cwd)] if cwd else []
+        try:
+            self.service.get("/api/info")
+        except MissingRoute:
+            payload = self.service.get("/session/" + sid + ("?" + urlencode(directory) if directory else ""))
+            if isinstance(payload, dict) and payload.get("id") == sid:
+                return [cli, "attach", url, "--session", sid, *(["--dir", cwd] if cwd else [])]
+        else:
+            query = "?" + urlencode({"location[directory]": cwd}) if cwd else ""
+            payload = self.service.get("/api/session/" + sid + query)
+            session = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(session, dict) and session.get("id") == sid:
+                return [cli, *([cwd] if cwd else []), "--session", sid, "--server", url]
+        raise Unavailable
 
     def snapshot(self):
         with self.lock:

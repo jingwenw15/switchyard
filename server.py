@@ -7,13 +7,19 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from attention import Attention
-from harnesses import default_roots
+from attention import Attention, Unavailable
+from harnesses import default_roots, owner
 from library import Invalid, Library, ROOT
+from terminal import TerminalError, Terminals, size
 from transfer import export_notes, import_notes
 
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/desk.js": ("desk.js", "text/javascript"), "/mark.svg": ("mark.svg", "image/svg+xml")}
+ASSETS.update({
+    "/vendor/xterm.js": ("vendor/xterm.js", "text/javascript"),
+    "/vendor/addon-fit.js": ("vendor/addon-fit.js", "text/javascript"),
+    "/vendor/xterm.css": ("vendor/xterm.css", "text/css"),
+})
 LIMIT = 10 * 1024 * 1024
 NOTES_LIMIT = 64 * 1024 * 1024
 
@@ -33,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; "
                          "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         try:
@@ -91,14 +97,41 @@ class Handler(BaseHTTPRequestHandler):
             "/api/command": lambda: {"command": lib.resume(data.get("id"))},
             "/api/terminal": lambda: {"command": lib.resume(data.get("id"), launch=True)},
         }
+        if self.path.startswith("/api/chat/"):
+            return self.dispatch(lambda: self.chat(lib, data))
         if self.path not in actions:
             return self.reply(404, {"error": "Unknown action."})
         self.dispatch(actions[self.path])
 
+    def chat(self, lib, data):
+        terminals = self.server.terminals
+        action = self.path.removeprefix("/api/chat/")
+        if action == "start":
+            def target(sid):
+                args, cwd = lib.chat_target(sid)
+                if owner(sid) == "opencode":
+                    try:
+                        args = self.server.attention.terminal_args(lib.cli, sid, cwd) or args
+                    except Unavailable as exc:
+                        raise Invalid("The configured OpenCode server could not open this conversation.") from exc
+                return args, cwd
+            return terminals.start(data.get("id"), data.get("rows"), data.get("cols"), target)
+        term = terminals.find(data.get("key"))
+        if action == "read":
+            return term.read(data.get("offset"))
+        if action == "input":
+            term.write(data.get("text"))
+        elif action == "resize":
+            term.resize(size(data.get("rows"), data.get("cols")))
+        elif action == "stop":
+            term.stop()
+        else:
+            raise TerminalError("Unknown terminal action.")
+
     def dispatch(self, action):
         try:
             self.reply(200, action() or {"ok": True})
-        except Invalid as exc:
+        except (Invalid, TerminalError) as exc:
             self.reply(400, {"error": str(exc)})
         except UnicodeError:
             self.reply(400, {"error": "The file contains invalid Unicode text."})
@@ -122,7 +155,11 @@ def main():
             server.library = library
             server.attention = attention
             print(f"Switchyard is ready at http://127.0.0.1:{server.server_port}", flush=True)
-            server.serve_forever()
+            server.terminals = Terminals()
+            try:
+                server.serve_forever()
+            finally:
+                server.terminals.shutdown()
     except (Invalid, OSError) as exc:
         parser.exit(1, f"Switchyard: {exc}\n")
     except KeyboardInterrupt:

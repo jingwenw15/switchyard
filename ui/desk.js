@@ -51,8 +51,8 @@ function problem(message) {
   $("problem").hidden = !message;
 }
 
-async function api(path, body) {
-  const options = { headers: { "X-Switchyard": "desk" }, cache: "no-store" };
+async function api(path, body, signal) {
+  const options = { headers: { "X-Switchyard": "desk" }, cache: "no-store", signal };
   if (body !== undefined) {
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
@@ -190,7 +190,17 @@ function sessionRow(s) {
     const star = el("span", "pinned", "★");
     star.setAttribute("aria-label", "Pinned"); name.append(star);
   }
-  name.append(document.createTextNode(s.title)); info.append(name);
+  if (!example && (s.canChat || s.url)) {
+    const title = button(s.title, "session-title", () => {
+      if (s.canChat) openConversation(s);
+      else {
+        try { openWeb(s.url); } catch (err) { problem(err.message); }
+      }
+    });
+    title.dataset.control = "title";
+    name.append(title);
+  } else name.append(document.createTextNode(s.title));
+  info.append(name);
   if (s.note) {
     if (s.note.length > 180 || s.note.split("\n").length > 3) {
       const note = el("details", "note");
@@ -310,7 +320,113 @@ async function copyCommand(s) {
   }
 }
 
+async function openConversation(session) {
+  const body = openDialog(session.title);
+  dialog.classList.add("conversation");
+  const status = el("span", "", "Opening " + harnessNames[session.harness] + "…");
+  status.setAttribute("role", "status");
+  const frame = el("div", "terminal-screen");
+  frame.setAttribute("aria-label", harnessNames[session.harness] + " terminal");
+  const end = button("End terminal", "quiet", async () => {
+    end.disabled = true;
+    try { await api("chat/stop", { key }); }
+    catch (err) { status.textContent = err.message; end.disabled = false; }
+  });
+  end.disabled = true;
+  const footer = el("div", "terminal-footer");
+  footer.append(status, end);
+  body.append(frame, footer);
+  if (!window.Terminal || !window.FitAddon) {
+    status.textContent = "The terminal could not load. Refresh Switchyard and try again.";
+    return;
+  }
+
+  const terminal = new window.Terminal({
+    cursorBlink: true, scrollback: 2000, fontFamily: 'Menlo, Monaco, "Liberation Mono", monospace',
+    fontSize: 13, theme: { background: "#141c18", foreground: "#e5ece6", cursor: "#e0ece0" },
+    linkHandler: { activate: () => {} }
+  });
+  const fit = new window.FitAddon.FitAddon();
+  terminal.loadAddon(fit);
+  terminal.open(frame);
+  fit.fit();
+  const closed = new AbortController();
+  const signal = closed.signal;
+  let key, offset = 0, replayUntil = 0, ended = false;
+  let input = "", sending = false;
+  const dimensions = () => ({ cols: terminal.cols, rows: terminal.rows });
+  const ready = () => key && !ended && !signal.aborted;
+
+  // Serialize input so characters, paste and control keys arrive in order.
+  terminal.onData(async text => {
+    if (!ready() || offset < replayUntil) return;
+    input += text;
+    if (sending) return;
+    sending = true;
+    try {
+      while (input && !ended) {
+        let length = Math.min(input.length, 16000);
+        if (length < input.length && /[\uD800-\uDBFF]/.test(input[length - 1])) length--;
+        const next = input.slice(0, length);
+        input = input.slice(next.length);
+        await api("chat/input", { key, text: next });
+      }
+    } catch (err) { if (!signal.aborted) status.textContent = err.message; }
+    finally { sending = false; }
+  });
+
+  const observer = new ResizeObserver(() => fit.fit());
+  observer.observe(frame);
+  let resize = Promise.resolve();
+  terminal.onResize(({ rows, cols }) => {
+    resize = resize.then(async () => {
+      if (ready()) await api("chat/resize", { key, rows, cols }, signal);
+    }).catch(err => { if (!signal.aborted) status.textContent = err.message; });
+  });
+  dialog.addEventListener("close", () => {
+    closed.abort();
+    observer.disconnect();
+    terminal.dispose();
+  }, { once: true });
+  terminal.focus();
+
+  try {
+    ({ key, replayUntil } = await api("chat/start", { id: session.id, ...dimensions() }, signal));
+    if (signal.aborted) return;
+    await api("chat/resize", { key, ...dimensions() }, signal);
+    end.disabled = false;
+    status.textContent = harnessNames[session.harness] + " · Close to return to sessions";
+    while (!signal.aborted) {
+      const chunk = await api("chat/read", { key, offset }, signal);
+      if (signal.aborted) return;
+      if (chunk.gap) terminal.reset();
+      if (chunk.data) {
+        const bytes = Uint8Array.from(atob(chunk.data), ch => ch.charCodeAt(0));
+        // Await parsing so output and end-of-session state stay ordered.
+        await new Promise(resolve => {
+          signal.addEventListener("abort", resolve, { once: true });
+          terminal.write(bytes, () => {
+            signal.removeEventListener("abort", resolve);
+            resolve();
+          });
+        });
+      }
+      if (signal.aborted) return;
+      offset = chunk.offset;
+      if (chunk.exit !== null) {
+        ended = true;
+        end.disabled = true;
+        status.textContent = chunk.exit === 0 ? "Terminal ended" : "Terminal ended (" + chunk.exit + ")";
+        return;
+      }
+    }
+  } catch (err) {
+    if (!signal.aborted) status.textContent = err.message;
+  }
+}
+
 function openDialog(title) {
+  dialog.classList.remove("conversation");
   const body = $("dialog-body");
   const heading = el("div", "dialog-head");
   const name = el("h2", "", title); name.id = "dialog-title";
@@ -488,6 +604,11 @@ $("add").onclick = () => addSessions();
 $("transfer").onclick = transferNotes;
 $("search").oninput = render;
 $("filter").onchange = () => { filter = $("filter").value; render(); };
+dialog.addEventListener("cancel", event => {
+  if (dialog.classList.contains("conversation") && document.activeElement?.closest(".terminal-screen")) {
+    event.preventDefault();
+  }
+});
 dialog.addEventListener("close", () => {
   if (opener?.element.isConnected) opener.element.focus();
   else if (opener?.key) restore(opener.key);

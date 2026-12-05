@@ -42,6 +42,8 @@ h1 { font: 500 clamp(38px, 4.7vw, 54px)/1.05 "Instrument Serif", "Iowan Old Styl
 .sessions { padding: 0; margin: 0; list-style: none; border-top: 1px solid var(--border); }
 .session { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 20px; padding: 18px 2px; border-bottom: 1px solid var(--border); }
 h2.session-name { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.28px; line-height: 1.45; overflow-wrap: anywhere; }
+.session-title { padding: 0; font: inherit; letter-spacing: inherit; text-align: left; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: #a7b7a7; text-underline-offset: 3px; }
+.session-title:hover { color: #36573f; text-decoration-color: currentColor; }
 .pinned { font-size: 13px; color: #7e7544; padding-right: 5px; }
 .note { color: #435449; margin: 4px 0 0; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; }
 .note summary { display: inline; border-radius: 3px; list-style: none; }
@@ -78,6 +80,14 @@ summary::-webkit-details-marker { display: none; }
 .empty p { margin: 0 auto 8px; }.link { color: var(--green); text-decoration: underline; text-underline-offset: 3px; font-size: 13px; padding: 5px 2px; }
 #problem, .error { color: #944633; font-size: 13px; line-height: 1.5; }
 dialog { width: min(430px, calc(100% - 28px)); max-height: calc(100dvh - 36px); overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--paper); color: var(--ink); padding: 23px; box-shadow: 0 12px 60px #273b2926; }
+dialog.conversation { width: min(1100px, calc(100% - 28px)); height: min(810px, calc(100dvh - 36px)); padding: 16px; overflow: hidden; }
+.conversation #dialog-body { height: 100%; display: flex; flex-direction: column; }
+.conversation .dialog-head { margin-bottom: 10px; flex: none; }
+.conversation .dialog-head h2 { max-height: 2.6em; overflow: auto; overflow-wrap: anywhere; font-size: 17px; }
+.terminal-screen { flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 8px; border-radius: 6px; background: #141c18; }
+.terminal-screen .xterm { height: 100%; }
+.terminal-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 5px; color: var(--muted); font-size: 12px; }
+.terminal-footer .quiet { padding: 5px 8px; white-space: nowrap; }
 dialog::backdrop { background: #2331285e; }
 .dialog-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 16px; }
 .dialog-head h2 { font-size: 22px; font-weight: 580; letter-spacing: -.7px; margin: 0; }
