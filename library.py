@@ -324,15 +324,6 @@ class Library:
                     args = ["/usr/bin/env", *env, *args]
         return s, args, change_dir
 
-    def chat_target(self, sid):
-        session, args, _ = self.resume_target(sid)
-        if not session["canChat"]:
-            raise Invalid("This conversation needs its local harness and session files.")
-        cwd = session["directory"] or None
-        if cwd and not Path(cwd).is_dir():
-            raise Invalid("The original project directory is unavailable on this machine.")
-        return args, cwd
-
     def resume(self, sid, launch=False):
         s, args, change_dir = self.resume_target(sid)
         invocation = shlex.join(args)

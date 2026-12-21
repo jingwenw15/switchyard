@@ -144,17 +144,17 @@ def codex(root):
     return rows.values()
 
 
-def short_lines(f):
+def short_lines(f, limit=WINDOW):
     # Bound allocation even for a multi-megabyte tool result on one line.
     while True:
-        line = f.readline(WINDOW)
+        line = f.readline(limit)
         if not line:
             break
-        if len(line) < WINDOW or line.endswith(b"\n"):
+        if len(line) < limit or line.endswith(b"\n"):
             yield line
         else:
             while line and not line.endswith(b"\n"):
-                line = f.readline(WINDOW)
+                line = f.readline(limit)
 
 
 def gemini_fields(item):

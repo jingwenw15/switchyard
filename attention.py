@@ -43,15 +43,26 @@ class Service:
             self.headers["Authorization"] = "Basic " + token
 
     def get(self, path):
+        return self.request("GET", path)
+
+    def request(self, method, path, data=None, *, timeout=1.5):
         # A direct connection has no proxy or redirect handling. Auth stays on this endpoint.
         connection = http.client.HTTPSConnection if self.address.scheme == "https" else http.client.HTTPConnection
-        conn = connection(self.address.hostname, self.address.port, timeout=1.5)
+        conn = connection(self.address.hostname, self.address.port, timeout=timeout)
         try:
-            conn.request("GET", path, headers=self.headers)
+            headers = dict(self.headers)
+            headers["X-OpenCode-Capabilities"] = "experimental-media-uri"
+            body = None
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+                body = json.dumps(data).encode()
+            conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
             if response.status == 404 or (response.status == 200 and "text/html" in response.getheader("Content-Type", "")):
                 raise MissingRoute
-            if response.status != 200:
+            if response.status == 204:
+                return {}
+            if not 200 <= response.status < 300:
                 raise Unavailable
             payload = response.read(4 * 1024 * 1024 + 1)
             if len(payload) > 4 * 1024 * 1024:
